@@ -36,28 +36,94 @@ class SessionTree:
     session_index: dict[str, Session]
 
 
-def scan_projects(amplifier_home: Path | None = None) -> SessionTree:
-    """
-    Scan ~/.amplifier/projects/ and build session tree.
+def _is_flat_layout(sessions_dir: Path) -> bool:
+    """Detect if directory uses flat layout (sessions directly in dir) vs hierarchical."""
+    # Flat layout indicators: index.json exists, or no "projects" subdirectory
+    if (sessions_dir / "index.json").exists():
+        return True
+    # Check if children are session dirs (contain session.json) vs project dirs
+    for child in sessions_dir.iterdir():
+        if child.is_dir():
+            if (child / "session.json").exists():
+                return True
+            if (child / "sessions").is_dir():
+                return False
+    return False
 
-    Args:
-        amplifier_home: Path to ~/.amplifier directory (default: ~/.amplifier)
 
-    Returns:
-        SessionTree with all projects and sessions (empty if projects dir doesn't exist)
-    """
-    if amplifier_home is None:
-        amplifier_home = Path.home() / ".amplifier"
-    projects_dir = amplifier_home / "projects"
+def _scan_flat_sessions(sessions_dir: Path) -> SessionTree:
+    """Scan flat layout where sessions are directly in the directory."""
+    projects_map: dict[str, list[Session]] = {}
+    session_index = {}
 
-    # Return empty tree if projects directory doesn't exist yet
-    if not projects_dir.exists():
-        return SessionTree(projects=[], session_index={})
+    for session_dir in sessions_dir.iterdir():
+        if not session_dir.is_dir():
+            continue
 
+        session_id = session_dir.name
+        metadata_path = session_dir / "session.json"
+        events_path = session_dir / "events.jsonl"
+        transcript_path = session_dir / "transcript.jsonl"
+
+        # Parse metadata
+        metadata = {}
+        parent_id = None
+        timestamp = ""
+        project_slug = "default"
+
+        if metadata_path.exists():
+            try:
+                with open(metadata_path, encoding="utf-8") as f:
+                    metadata = json.load(f)
+                    parent_id = metadata.get("parent_session_id")
+                    # Support both field names
+                    timestamp = metadata.get("created_at") or metadata.get("created", "")
+                    # Use amplified_dir as project grouping
+                    project_slug = metadata.get("amplified_dir", "default")
+            except (json.JSONDecodeError, OSError):
+                pass
+
+        session = Session(
+            id=session_id,
+            project_slug=project_slug,
+            timestamp=timestamp,
+            parent_id=parent_id,
+            children=[],
+            events_path=events_path,
+            transcript_path=transcript_path,
+            metadata=metadata,
+        )
+
+        if project_slug not in projects_map:
+            projects_map[project_slug] = []
+        projects_map[project_slug].append(session)
+        session_index[session_id] = session
+
+    # Build projects list
+    projects = []
+    for slug, sessions in sorted(projects_map.items()):
+        sessions.sort(key=lambda s: s.id)
+        project = Project(
+            slug=slug,
+            path=sessions_dir,
+            sessions=sessions,
+        )
+        projects.append(project)
+
+    # Build parent-child relationships
+    for session in session_index.values():
+        if session.parent_id and session.parent_id in session_index:
+            parent = session_index[session.parent_id]
+            parent.children.append(session)
+
+    return SessionTree(projects=projects, session_index=session_index)
+
+
+def _scan_hierarchical_sessions(projects_dir: Path) -> SessionTree:
+    """Scan hierarchical layout: projects/<slug>/sessions/<id>/."""
     projects = []
     session_index = {}
 
-    # Scan each project directory
     for project_dir in sorted(projects_dir.iterdir()):
         if not project_dir.is_dir():
             continue
@@ -68,7 +134,6 @@ def scan_projects(amplifier_home: Path | None = None) -> SessionTree:
         if not sessions_dir.exists():
             continue
 
-        # Scan sessions for this project
         project_sessions = []
         for session_dir in sessions_dir.iterdir():
             if not session_dir.is_dir():
@@ -79,7 +144,6 @@ def scan_projects(amplifier_home: Path | None = None) -> SessionTree:
             events_path = session_dir / "events.jsonl"
             transcript_path = session_dir / "transcript.jsonl"
 
-            # Parse metadata
             metadata = {}
             parent_id = None
             timestamp = ""
@@ -89,12 +153,10 @@ def scan_projects(amplifier_home: Path | None = None) -> SessionTree:
                     with open(metadata_path, encoding="utf-8") as f:
                         metadata = json.load(f)
                         parent_id = metadata.get("parent_session_id")
-                        timestamp = metadata.get("created", "")  # Field is "created", not "timestamp"
+                        timestamp = metadata.get("created", "")
                 except (json.JSONDecodeError, OSError):
-                    # Use fallback values
                     pass
 
-            # Create session object
             session = Session(
                 id=session_id,
                 project_slug=project_slug,
@@ -109,10 +171,8 @@ def scan_projects(amplifier_home: Path | None = None) -> SessionTree:
             project_sessions.append(session)
             session_index[session_id] = session
 
-        # Sort sessions by session ID (client can re-sort as needed)
         project_sessions.sort(key=lambda s: s.id)
 
-        # Create project object
         project = Project(
             slug=project_slug,
             path=project_dir,
@@ -127,6 +187,33 @@ def scan_projects(amplifier_home: Path | None = None) -> SessionTree:
             parent.children.append(session)
 
     return SessionTree(projects=projects, session_index=session_index)
+
+
+def scan_projects(sessions_dir: Path | None = None) -> SessionTree:
+    """
+    Scan sessions directory and build session tree.
+
+    Automatically detects layout:
+    - Flat: sessions directly in directory (e.g., ~/.amplifierd/state/sessions/)
+    - Hierarchical: projects/<slug>/sessions/<id>/ (e.g., ~/.amplifier/projects/)
+
+    Args:
+        sessions_dir: Path to sessions directory. Defaults to ~/.amplifier/projects
+                      for backwards compatibility.
+
+    Returns:
+        SessionTree with all projects and sessions (empty if dir doesn't exist)
+    """
+    if sessions_dir is None:
+        sessions_dir = Path.home() / ".amplifier" / "projects"
+
+    if not sessions_dir.exists():
+        return SessionTree(projects=[], session_index={})
+
+    if _is_flat_layout(sessions_dir):
+        return _scan_flat_sessions(sessions_dir)
+    else:
+        return _scan_hierarchical_sessions(sessions_dir)
 
 
 def get_session(session_id: str, tree: SessionTree) -> Session | None:

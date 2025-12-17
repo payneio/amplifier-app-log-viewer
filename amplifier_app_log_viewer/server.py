@@ -31,13 +31,12 @@ def init_session_tree(projects_dir: Path):
 
 
 def refresh_session_tree():
-    """Refresh session tree by rescanning projects directory."""
+    """Refresh session tree by rescanning sessions directory."""
     global _session_tree, _last_scan_time
     if _projects_dir is None:
-        raise RuntimeError("Projects directory not initialized")
+        raise RuntimeError("Sessions directory not initialized")
 
-    amplifier_home = _projects_dir.parent
-    _session_tree = session_scanner.scan_projects(amplifier_home)
+    _session_tree = session_scanner.scan_projects(_projects_dir)
     _last_scan_time = time.time()
 
     # Log refresh for debugging

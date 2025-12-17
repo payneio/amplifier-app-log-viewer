@@ -14,10 +14,11 @@ def main():
         help="Port to run the server on (default: 8180)",
     )
     parser.add_argument(
-        "--projects-dir",
+        "--sessions-dir",
         type=Path,
         default=Path.home() / ".amplifier" / "projects",
-        help="Path to Amplifier projects directory (default: ~/.amplifier/projects)",
+        help="Path to sessions directory - supports both flat (sessions/<id>/) and "
+        "hierarchical (projects/<slug>/sessions/<id>/) layouts (default: ~/.amplifier/projects)",
     )
 
     args = parser.parse_args()
@@ -33,7 +34,7 @@ def main():
         from .server import app
         from .server import init_session_tree
 
-        init_session_tree(args.projects_dir)
+        init_session_tree(args.sessions_dir)
         server_ready.set()
 
         try:
